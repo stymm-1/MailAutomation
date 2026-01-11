@@ -1,0 +1,11 @@
+node_modules/
+dist/
+build/
+.env
+config/token_store.json
+config/.key
+logs/*.log
+uploads/
+.DS_Store
+*.log
+
