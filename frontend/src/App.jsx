@@ -89,6 +89,17 @@ function App() {
     } else {
       checkAuthStatus();
     }
+
+    // Listen for auth errors from other components
+    const handleAuthError = () => {
+      checkAuthStatus();
+    };
+    
+    window.addEventListener('auth-error', handleAuthError);
+    
+    return () => {
+      window.removeEventListener('auth-error', handleAuthError);
+    };
   }, []);
 
   const checkAuthStatus = async () => {
