@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import axios from 'axios';
 import EmailForm from './EmailForm';
 import ThreadView from './ThreadView';
+import { handleAuthError } from '../utils/authErrorHandler';
 
 const API_BASE = '/api';
 
@@ -26,6 +27,19 @@ export default function EmailEditor() {
   const [editingThreadName, setEditingThreadName] = useState(null);
   const [threadNameValue, setThreadNameValue] = useState('');
   const [showDropdownForId, setShowDropdownForId] = useState(null);
+  const [showBulkReplyDialog, setShowBulkReplyDialog] = useState(false);
+  const [bulkReplyData, setBulkReplyData] = useState({
+    subject: '',
+    body: '',
+    bodyType: 'html',
+    to: '',
+    cc: '',
+    bcc: '',
+    tags: '',
+    attachments: [],
+    sendNow: false
+  });
+  const [bulkReplying, setBulkReplying] = useState(false);
 
   useEffect(() => {
     loadEmails();
@@ -175,32 +189,32 @@ export default function EmailEditor() {
       return;
     }
 
-    // Filter out sent emails
-    const sendableIds = Array.from(selectedIds).filter(id => {
+    // Check if ANY email is already sent or scheduled - block completely if found
+    const sentOrScheduledEmails = Array.from(selectedIds).filter(id => {
       const email = emails.find(e => e.id === id);
-      return email && email.status !== 'sent' && email.status !== 'scheduled';
+      return email && (email.status === 'sent' || email.status === 'scheduled');
     });
 
-    if (sendableIds.length === 0) {
-      alert('No sendable emails selected. Sent and scheduled emails cannot be sent again.');
+    if (sentOrScheduledEmails.length > 0) {
+      alert('Cannot send bulk emails: One or more selected emails are already sent or scheduled. Please deselect sent/scheduled emails and try again.');
       return;
-    }
-
-    if (sendableIds.length < selectedIds.size) {
-      const filteredCount = selectedIds.size - sendableIds.length;
-      if (!confirm(`${filteredCount} email(s) were filtered out (sent/scheduled). Continue sending ${sendableIds.length} email(s)?`)) {
-        return;
-      }
     }
 
     try {
       setSending(true);
-      await axios.post(`${API_BASE}/emails/send-bulk`, { emailIds: sendableIds });
+      await axios.post(`${API_BASE}/emails/send-bulk`, { emailIds: Array.from(selectedIds) });
       setSelectedIds(new Set());
       await loadEmails();
       alert('Emails sent successfully');
     } catch (error) {
       console.error('Error sending emails:', error);
+      
+      // Check if it's an authentication error
+      if (handleAuthError(error)) {
+        alert('Your authentication has expired. Please re-authenticate to continue.');
+        return;
+      }
+      
       alert('Failed to send emails: ' + (error.response?.data?.error || error.message));
     } finally {
       setSending(false);
@@ -275,6 +289,13 @@ export default function EmailEditor() {
       alert('Email sent successfully');
     } catch (error) {
       console.error('Error sending email:', error);
+      
+      // Check if it's an authentication error
+      if (handleAuthError(error)) {
+        alert('Your authentication has expired. Please re-authenticate to continue.');
+        return;
+      }
+      
       alert('Failed to send email: ' + (error.response?.data?.error || error.message));
     }
   };
@@ -292,6 +313,13 @@ export default function EmailEditor() {
       alert('Email scheduled successfully');
     } catch (error) {
       console.error('Error scheduling email:', error);
+      
+      // Check if it's an authentication error
+      if (handleAuthError(error)) {
+        alert('Your authentication has expired. Please re-authenticate to continue.');
+        return;
+      }
+      
       alert('Failed to schedule email: ' + (error.response?.data?.error || error.message));
     }
   };
@@ -338,6 +366,18 @@ export default function EmailEditor() {
     }
   };
 
+  const handleDeleteThread = async (threadUniqueId, emailCount) => {
+    if (!confirm(`Are you sure you want to delete this entire thread (${emailCount} emails)?`)) return;
+
+    try {
+      await axios.delete(`${API_BASE}/emails/thread/${threadUniqueId}`);
+      await loadEmails();
+    } catch (error) {
+      console.error('Error deleting thread:', error);
+      alert('Failed to delete thread: ' + (error.response?.data?.error || error.message));
+    }
+  };
+
   const handleCopy = async (emailId) => {
     try {
       await axios.post(`${API_BASE}/emails/${emailId}/copy`);
@@ -346,6 +386,101 @@ export default function EmailEditor() {
     } catch (error) {
       console.error('Error copying email:', error);
       alert('Failed to copy email: ' + (error.response?.data?.error || error.message));
+    }
+  };
+
+  const handleBulkReply = () => {
+    if (selectedIds.size < 2) {
+      alert('Please select at least 2 sent emails to reply to');
+      return;
+    }
+
+    // Check all selected emails are sent and have thread IDs
+    const selectedEmails = Array.from(selectedIds).map(id => emails.find(e => e.id === id));
+    const invalidEmails = selectedEmails.filter(e => !e || e.status !== 'sent' || !e.gmailThreadId);
+    
+    if (invalidEmails.length > 0) {
+      alert('All selected emails must be sent and have thread IDs for bulk reply');
+      return;
+    }
+
+    // Pre-fill form with data from first selected email
+    const firstEmail = selectedEmails[0];
+    setBulkReplyData({
+      subject: firstEmail.subject?.startsWith('Re: ') || firstEmail.subject?.startsWith('RE: ')
+        ? firstEmail.subject
+        : `Re: ${firstEmail.subject || ''}`,
+      body: '',
+      bodyType: 'html',
+      to: '',
+      cc: '',
+      bcc: '',
+      tags: firstEmail.tags?.join(', ') || '',
+      attachments: [],
+      sendNow: false
+    });
+    setShowBulkReplyDialog(true);
+  };
+
+  const handleConfirmBulkReply = async () => {
+    if (!bulkReplyData.subject || !bulkReplyData.body) {
+      alert('Subject and body are required');
+      return;
+    }
+
+    try {
+      setBulkReplying(true);
+      
+      // Prepare reply data
+      const replyData = {
+        subject: bulkReplyData.subject,
+        body: {
+          content: bulkReplyData.body,
+          type: bulkReplyData.bodyType
+        },
+        to: bulkReplyData.to ? bulkReplyData.to.split(',').map(e => e.trim()).filter(e => e) : undefined,
+        cc: bulkReplyData.cc ? bulkReplyData.cc.split(',').map(e => e.trim()).filter(e => e) : undefined,
+        bcc: bulkReplyData.bcc ? bulkReplyData.bcc.split(',').map(e => e.trim()).filter(e => e) : undefined,
+        tags: bulkReplyData.tags ? bulkReplyData.tags.split(',').map(t => t.trim()).filter(t => t) : undefined,
+        attachments: bulkReplyData.attachments || []
+      };
+
+      const response = await axios.post(`${API_BASE}/emails/reply-bulk`, {
+        emailIds: Array.from(selectedIds),
+        replyData,
+        sendNow: bulkReplyData.sendNow
+      });
+
+      const { summary, results } = response.data;
+      const successCount = summary.succeeded;
+      const failCount = summary.failed;
+
+      let message = `${successCount} reply(ies) ${bulkReplyData.sendNow ? 'sent' : 'created'} successfully`;
+      if (failCount > 0) {
+        message += `, ${failCount} failed`;
+      }
+
+      alert(message);
+      
+      setShowBulkReplyDialog(false);
+      setBulkReplyData({
+        subject: '',
+        body: '',
+        bodyType: 'html',
+        to: '',
+        cc: '',
+        bcc: '',
+        tags: '',
+        attachments: [],
+        sendNow: false
+      });
+      setSelectedIds(new Set());
+      await loadEmails();
+    } catch (error) {
+      console.error('Error creating bulk replies:', error);
+      alert('Failed to create bulk replies: ' + (error.response?.data?.error || error.message));
+    } finally {
+      setBulkReplying(false);
     }
   };
 
@@ -554,6 +689,16 @@ export default function EmailEditor() {
               Schedule Selected
             </button>
             <button
+              onClick={handleBulkReply}
+              disabled={selectedIds.size < 2 || Array.from(selectedIds).some(id => {
+                const thread = emails.find(e => e.id === id);
+                return !thread || thread.status !== 'sent' || !thread.gmailThreadId;
+              })}
+              className="px-4 py-2 bg-purple-600 text-white rounded-md hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed text-sm"
+            >
+              Bulk Reply
+            </button>
+            <button
               onClick={handleDeleteSelected}
               className="px-4 py-2 bg-red-600 text-white rounded-md hover:bg-red-700 text-sm"
             >
@@ -759,9 +904,7 @@ export default function EmailEditor() {
                                     <button
                                       onClick={() => {
                                         setShowDropdownForId(null);
-                                        if (confirm(`Delete entire thread (${thread.threadEmailCount} emails)?`)) {
-                                          handleDelete(thread.id);
-                                        }
+                                        handleDeleteThread(thread.threadUniqueId, thread.threadEmailCount);
                                       }}
                                       className="block w-full text-left px-4 py-2 text-sm text-red-600 hover:bg-gray-100"
                                     >
@@ -810,9 +953,7 @@ export default function EmailEditor() {
                                     <button
                                       onClick={() => {
                                         setShowDropdownForId(null);
-                                        if (confirm(`Delete entire thread (${thread.threadEmailCount} emails)?`)) {
-                                          handleDelete(thread.id);
-                                        }
+                                        handleDeleteThread(thread.threadUniqueId, thread.threadEmailCount);
                                       }}
                                       className="block w-full text-left px-4 py-2 text-sm text-red-600 hover:bg-gray-100"
                                     >
@@ -843,9 +984,7 @@ export default function EmailEditor() {
                                     <button
                                       onClick={() => {
                                         setShowDropdownForId(null);
-                                        if (confirm(`Delete entire thread (${thread.threadEmailCount} emails)?`)) {
-                                          handleDelete(thread.id);
-                                        }
+                                        handleDeleteThread(thread.threadUniqueId, thread.threadEmailCount);
                                       }}
                                       className="block w-full text-left px-4 py-2 text-sm text-red-600 hover:bg-gray-100"
                                     >
@@ -885,9 +1024,7 @@ export default function EmailEditor() {
                                     <button
                                       onClick={() => {
                                         setShowDropdownForId(null);
-                                        if (confirm(`Delete entire thread (${thread.threadEmailCount} emails)?`)) {
-                                          handleDelete(thread.id);
-                                        }
+                                        handleDeleteThread(thread.threadUniqueId, thread.threadEmailCount);
                                       }}
                                       className="block w-full text-left px-4 py-2 text-sm text-red-600 hover:bg-gray-100"
                                     >
@@ -918,9 +1055,7 @@ export default function EmailEditor() {
                                     <button
                                       onClick={() => {
                                         setShowDropdownForId(null);
-                                        if (confirm(`Delete entire thread (${thread.threadEmailCount} emails)?`)) {
-                                          handleDelete(thread.id);
-                                        }
+                                        handleDeleteThread(thread.threadUniqueId, thread.threadEmailCount);
                                       }}
                                       className="block w-full text-left px-4 py-2 text-sm text-red-600 hover:bg-gray-100"
                                     >
@@ -994,6 +1129,139 @@ export default function EmailEditor() {
                 className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 disabled:opacity-50"
               >
                 {scheduling ? 'Scheduling...' : 'Schedule All'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showBulkReplyDialog && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+          <div className="bg-white p-6 rounded-lg shadow-lg max-w-3xl w-full max-h-[90vh] overflow-y-auto">
+            <h3 className="text-lg font-semibold mb-4">Bulk Reply to {selectedIds.size} Email(s)</h3>
+            <div className="space-y-4">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  Subject *
+                </label>
+                <input
+                  type="text"
+                  value={bulkReplyData.subject}
+                  onChange={(e) => setBulkReplyData(prev => ({ ...prev, subject: e.target.value }))}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-md"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  Body Type
+                </label>
+                <select
+                  value={bulkReplyData.bodyType}
+                  onChange={(e) => setBulkReplyData(prev => ({ ...prev, bodyType: e.target.value }))}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-md"
+                >
+                  <option value="html">HTML</option>
+                  <option value="text">Plain Text</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  Body * (will be sent to all selected emails individually)
+                </label>
+                <textarea
+                  value={bulkReplyData.body}
+                  onChange={(e) => setBulkReplyData(prev => ({ ...prev, body: e.target.value }))}
+                  rows={12}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-md font-mono text-sm"
+                  placeholder="Enter your reply message here..."
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  To (optional, comma-separated - overrides auto-filled recipients)
+                </label>
+                <input
+                  type="text"
+                  value={bulkReplyData.to}
+                  onChange={(e) => setBulkReplyData(prev => ({ ...prev, to: e.target.value }))}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-md"
+                  placeholder="Leave empty to use original sender for each email"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  CC (optional, comma-separated)
+                </label>
+                <input
+                  type="text"
+                  value={bulkReplyData.cc}
+                  onChange={(e) => setBulkReplyData(prev => ({ ...prev, cc: e.target.value }))}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  BCC (optional, comma-separated)
+                </label>
+                <input
+                  type="text"
+                  value={bulkReplyData.bcc}
+                  onChange={(e) => setBulkReplyData(prev => ({ ...prev, bcc: e.target.value }))}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  Tags (optional, comma-separated)
+                </label>
+                <input
+                  type="text"
+                  value={bulkReplyData.tags}
+                  onChange={(e) => setBulkReplyData(prev => ({ ...prev, tags: e.target.value }))}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-md"
+                />
+              </div>
+              <div className="flex items-center">
+                <input
+                  type="checkbox"
+                  id="sendNow"
+                  checked={bulkReplyData.sendNow}
+                  onChange={(e) => setBulkReplyData(prev => ({ ...prev, sendNow: e.target.checked }))}
+                  className="mr-2"
+                />
+                <label htmlFor="sendNow" className="text-sm font-medium text-gray-700">
+                  Send immediately (unchecked = create as drafts)
+                </label>
+              </div>
+            </div>
+            <div className="flex justify-end space-x-3 mt-6">
+              <button
+                onClick={() => {
+                  setShowBulkReplyDialog(false);
+                  setBulkReplyData({
+                    subject: '',
+                    body: '',
+                    bodyType: 'html',
+                    to: '',
+                    cc: '',
+                    bcc: '',
+                    tags: '',
+                    attachments: [],
+                    sendNow: false
+                  });
+                }}
+                className="px-4 py-2 border border-gray-300 rounded-md hover:bg-gray-50"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleConfirmBulkReply}
+                disabled={bulkReplying || !bulkReplyData.subject || !bulkReplyData.body}
+                className="px-4 py-2 bg-purple-600 text-white rounded-md hover:bg-purple-700 disabled:opacity-50"
+              >
+                {bulkReplying ? 'Processing...' : (bulkReplyData.sendNow ? 'Send Replies' : 'Create Replies')}
               </button>
             </div>
           </div>
