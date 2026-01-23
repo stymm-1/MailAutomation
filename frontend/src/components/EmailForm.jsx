@@ -3,6 +3,7 @@ import ReactQuill from 'react-quill';
 import 'react-quill/dist/quill.snow.css';
 import AttachmentPicker from './AttachmentPicker';
 import axios from 'axios';
+import { handleAuthError } from '../utils/authErrorHandler';
 
 const API_BASE = '/api';
 
@@ -136,6 +137,13 @@ export default function EmailForm({ email, replyToEmail, onSave, onCancel }) {
       if (onSave) onSave();
     } catch (error) {
       console.error('Error sending email:', error);
+      
+      // Check if it's an authentication error
+      if (handleAuthError(error)) {
+        alert('Your authentication has expired. Please re-authenticate to continue.');
+        return;
+      }
+      
       alert('Failed to send email: ' + (error.response?.data?.error || error.message));
       setSending(false);
     }
@@ -192,6 +200,13 @@ export default function EmailForm({ email, replyToEmail, onSave, onCancel }) {
       if (onSave) onSave();
     } catch (error) {
       console.error('Error scheduling email:', error);
+      
+      // Check if it's an authentication error
+      if (handleAuthError(error)) {
+        alert('Your authentication has expired. Please re-authenticate to continue.');
+        return;
+      }
+      
       alert('Failed to schedule email: ' + (error.response?.data?.error || error.message));
       setScheduling(false);
     }
